@@ -162,6 +162,9 @@ final class AudioProcessMonitor {
         if CallAttribution.isCallApp(bundleID) { return idleWatch.contains(where: CallAttribution.isCallApp) }
         if let owners = Self.serviceOwners[bundleID], owners.contains(where: idleWatch.contains) { return true }
         if bundleID.hasPrefix("com.apple.WebKit") { return true }
+        // The Dia browser (`company.thebrowser.dia`) plays sound from
+        // `company.thebrowser.browser.helper`. Let the parent walk find the owner.
+        if bundleID.hasPrefix("company.thebrowser.") { return true }
         return false
     }
 
