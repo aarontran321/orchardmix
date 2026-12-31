@@ -39,3 +39,10 @@ private func action(enabled: Bool = true, bluetooth: Bool = false, builtIn: Bool
     #expect(MixRoute.retriesHeldRoute(heldFor: 2))
     #expect(!MixRoute.retriesHeldRoute(heldFor: 60))
 }
+
+@Test func microphoneTakenBackByMacOSIsLeftAlone() {
+    #expect(CallMicrophoneRule.wasTakenBack(sinceSwitch: 0.05))
+    #expect(CallMicrophoneRule.wasTakenBack(sinceSwitch: 5))
+    #expect(!CallMicrophoneRule.wasTakenBack(sinceSwitch: 60))
+    #expect(!CallMicrophoneRule.wasTakenBack(sinceSwitch: nil))
+}

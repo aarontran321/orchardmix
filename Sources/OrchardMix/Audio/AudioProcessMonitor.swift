@@ -12,8 +12,10 @@ struct AudioApp: Identifiable, Equatable {
     var isPlaying: Bool
     /// Playing a video that may be muted at its source, so there can be no audio to tap yet.
     var hasVideo = false
+    /// A call that is quiet while macOS moves it to another device.
+    var isSwitching = false
     /// Belongs with the playing apps in the list.
-    var isActive: Bool { isPlaying || hasVideo }
+    var isActive: Bool { isPlaying || hasVideo || isSwitching }
 }
 
 /// The running apps as one refresh sees them. Every fact about an app (pid, bundle ID, policy) is a call
@@ -55,6 +57,10 @@ final class AudioProcessMonitor {
     /// Call app that owns the live shared service. Held so focusing the other call app
     /// does not move the row or apply that app's saved volume mid-call.
     private var heldCallOwner: String?
+
+    /// Keeps a call listed while its audio restarts on another device.
+    private var callGap = CallGap()
+    private var callGapEnd: DispatchWorkItem?
 
     private var listListener: AudioListener?
     /// Finds media that started muted. Only while the menu is open.
@@ -98,6 +104,7 @@ final class AudioProcessMonitor {
         accepting = false
         onChange = nil
         onRunningAppsChange = nil
+        callGapEnd?.cancel()
         listListener = nil
         outputListeners.removeAll()
         stopVideoLocks()
@@ -278,13 +285,39 @@ final class AudioProcessMonitor {
                 }
             }
         }
-        if !sawPlayingCallService { heldCallOwner = nil }
+        let switching = keepSwitchingCall(in: &grouped)
+        // The same app owns the call again after the switch.
+        if !sawPlayingCallService && !switching { heldCallOwner = nil }
+        // A quiet call service with no app open was skipped above. Hear it start again.
+        if switching { keptListeners.formUnion(grouped.values.filter(\.isSwitching).flatMap(\.processObjectIDs)) }
 
         outputListeners = outputListeners.filter { keptListeners.contains($0.key) }
         let updated = grouped.values.sorted { $0.id < $1.id }
         guard updated != apps else { return }
         apps = updated
         onChange?()
+    }
+
+    /// A call that just went quiet keeps its row and its audio processes until it is heard again or
+    /// `CallGap.limit` passes. Without this the row vanished on every switch, and the route was torn down
+    /// while the call's audio was restarting.
+    private func keepSwitchingCall(in grouped: inout [String: AudioApp]) -> Bool {
+        callGapEnd?.cancel()
+        callGapEnd = nil
+        let playing = grouped.values.contains { $0.isPlaying && CallAttribution.isCall($0.id) }
+        let calls = apps.filter { ($0.isPlaying || $0.isSwitching) && CallAttribution.isCall($0.id) }
+        let wait = callGap.remaining(playing: playing, listed: !calls.isEmpty,
+                                     now: ProcessInfo.processInfo.systemUptime)
+        guard wait > 0 else { return false }
+        for var call in calls {
+            call.isPlaying = false
+            call.isSwitching = true
+            grouped[call.id] = call
+        }
+        let work = DispatchWorkItem { [weak self] in self?.scheduleRefresh() }
+        callGapEnd = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+        return true
     }
 
     private func bundleID(of id: AudioObjectID, pid: pid_t) -> String? {

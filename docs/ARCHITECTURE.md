@@ -213,7 +213,13 @@ final class AudioProcessMonitor {
   tap was also being rebuilt. `avconferenced` deadlocked in `AudioDeviceStart` (`AUIOIODevicesChanged`) and was
   killed 11 s later, ending the call. So the call's route moves after 1 s without device changes
   (`MixRoute.callSettle`) and the microphone after 2.5 s (`CallMicrophoneRule.settle`). Quitting restores the
-  microphone at once.
+  microphone at once. Input changes count as device changes too, and a route that is no longer wanted waits
+  for the same quiet second before it is dropped (`AudioEngine.callRemovals`).
+- **A restarting call looks like one that ended.** `IsRunningOutput` goes to 0, and the process object may go
+  away, until the call is on the new device. `CallGap` keeps its row, owner and processes for up to 5 s.
+- **Don't take the microphone twice.** If the input is Bluetooth again within 10 s of `CallMicrophone` moving it,
+  macOS wants it there. Moving it again would restart the call's audio in a loop, so it is left alone until the
+  output changes or the setting is toggled.
 - **Ducking (why FaceTime below 100% sounded muted).** While a call (or AirPods hearing features) runs,
   `avconferenced` is a *ducker*: coreaudiod scales every other client on the device to 0.178 (-15 dB), and our
   re-played call audio counts as "other".

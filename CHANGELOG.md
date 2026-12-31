@@ -6,6 +6,11 @@ a minor bump may change how things look or behave.
 
 ## [Unreleased]
 
+### Calls
+- FaceTime and Phone keep their row when a call moves between the Mac's speakers and AirPods. Before, the row vanished each time the call's audio restarted.
+- Switching devices during a call is steadier: OrchardMix no longer builds or removes the call's volume route while macOS is restarting the call's audio, including when only the microphone changes.
+- **Use Mac Mic with Bluetooth** no longer fights AirPods over the microphone. If macOS takes it straight back, OrchardMix leaves it until you change the output or turn the setting off and on.
+
 ## [0.2.2] — 2026-12-22
 
 ### Mixer

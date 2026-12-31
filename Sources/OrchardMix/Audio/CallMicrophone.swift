@@ -37,6 +37,11 @@ final class CallMicrophone {
     /// Also covers launch: OrchardMix may start in the middle of a switch.
     @ObservationIgnored private var lastChange = ProcessInfo.processInfo.systemUptime
 
+    /// When OrchardMix last moved the input off the headphones.
+    @ObservationIgnored private var lastSwitch: TimeInterval?
+    /// macOS took the input straight back. Leave it until the output changes or the setting is toggled.
+    @ObservationIgnored private var yielded = false
+
     init() {
         configure()
         refresh()
@@ -45,6 +50,7 @@ final class CallMicrophone {
     func setEnabled(_ on: Bool) {
         guard on != enabled else { return }
         enabled = on
+        forgetTakeBack()
         UserDefaults.standard.set(on, forKey: Self.enabledKey)
         configure()
         refresh()
@@ -72,9 +78,10 @@ final class CallMicrophone {
         if enabled || menuOpen {
             if inputListener == nil {
                 inputListener = AudioListener(.systemAudio, kAudioHardwarePropertyDefaultInputDevice) { [weak self] in
-                    self?.devicesChanged()
+                    self?.inputChanged()
                 }
                 outputListener = AudioListener(.systemAudio, kAudioHardwarePropertyDefaultOutputDevice) { [weak self] in
+                    self?.forgetTakeBack()
                     self?.devicesChanged()
                 }
             }
@@ -95,6 +102,19 @@ final class CallMicrophone {
         }
     }
 
+    private func inputChanged() {
+        let sinceSwitch = lastSwitch.map { ProcessInfo.processInfo.systemUptime - $0 }
+        if enabled, Self.defaultInput.isBluetooth, CallMicrophoneRule.wasTakenBack(sinceSwitch: sinceSwitch) {
+            yielded = true
+        }
+        devicesChanged()
+    }
+
+    private func forgetTakeBack() {
+        lastSwitch = nil
+        yielded = false
+    }
+
     private func devicesChanged() {
         lastChange = ProcessInfo.processInfo.systemUptime
         refresh()
@@ -102,7 +122,8 @@ final class CallMicrophone {
 
     /// Switch now if the devices have been quiet long enough, else look again once they have.
     private func applyWhenSettled(inputs: [Input]) {
-        let next = action(enabled: enabled, inputs: inputs)
+        let wanted = action(enabled: enabled, inputs: inputs)
+        let next = yielded && wanted == .useBuiltIn ? .none : wanted
         guard next != .none else {
             cancelSettle()
             perform(next, enabled: enabled, inputs: inputs)
@@ -174,6 +195,7 @@ final class CallMicrophone {
             guard let builtIn = Self.builtIn(inputs), let current = inputs.first(where: { $0.id == currentID })
             else { return }
             UserDefaults.standard.set(current.uid, forKey: Self.replacedKey)
+            lastSwitch = ProcessInfo.processInfo.systemUptime
             Self.setDefaultInput(builtIn.id)
         case .restore:
             guard let replaced = Self.replaced(inputs) else { return }

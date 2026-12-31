@@ -34,6 +34,15 @@ public enum CallMicrophoneRule {
         min(settle, max(0, settle - sinceChange))
     }
 
+    /// AirPods can claim the input back right after we move it. Moving it again would go on for the whole
+    /// call, restarting its audio every time, so a microphone that comes back this soon wins.
+    public static let takeBackWindow: TimeInterval = 10
+
+    public static func wasTakenBack(sinceSwitch: TimeInterval?) -> Bool {
+        guard let sinceSwitch else { return false }
+        return sinceSwitch >= 0 && sinceSwitch <= takeBackWindow
+    }
+
     /// Music profiles run at 44.1 kHz or more; call profiles at 8 to 32 kHz.
     public static func isCallQuality(sampleRate: Double) -> Bool {
         sampleRate > 0 && sampleRate < 44_100

@@ -22,6 +22,11 @@ public enum CallAttribution {
         return serviceOwners[bundleID] != nil
     }
 
+    /// A call app's row, or the row of the service itself when no call app is open.
+    public static func isCall(_ key: String) -> Bool {
+        isCallApp(key) || isCallService(key)
+    }
+
     /// Pick the call app that should own the shared service.
     /// A live call keeps its owner while that app is still running, so focusing
     /// the other call app does not move the row or the saved volume.

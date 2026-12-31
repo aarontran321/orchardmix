@@ -71,6 +71,10 @@ final class AudioEngine {
     /// restart can deadlock it, which ends the call, so its route waits for the devices to go quiet.
     private var callSettle: DispatchWorkItem?
     private var callNeedsRebuild = false
+    /// Calls whose route is no longer wanted, but can't be dropped until the devices are quiet.
+    private var callRemovals: Set<String> = []
+    /// A call restarts its audio when the microphone changes too, even if the output stays.
+    private var inputListener: AudioListener?
     /// Kept even while no call has a route: a call can start right after a switch, or OrchardMix can.
     private var lastDeviceChange = ProcessInfo.processInfo.systemUptime
     /// Held keys whose mix changed too soon after the hold. Each gets one retry when the wait is over.
@@ -80,6 +84,9 @@ final class AudioEngine {
 
     init() {
         outputs.onChange = { [weak self] in self?.outputsChanged() }
+        inputListener = AudioListener(.systemAudio, kAudioHardwarePropertyDefaultInputDevice) { [weak self] in
+            self?.inputChanged()
+        }
     }
 
     /// Routes kept at unity for playing apps, so the first slider move is a gain change, not a
@@ -94,6 +101,7 @@ final class AudioEngine {
                boost: Float, deviceUID: String?, eq: EQSettings = .off, playing: Bool = false) {
         let plan = MixRoute.plan(volume: volume, muted: muted, boost: boost, deviceUID: deviceUID,
                                  eq: eq, playing: playing)
+        callRemovals.remove(key)
         guard !processObjectIDs.isEmpty else {
             remove(key: key)
             return
@@ -103,6 +111,12 @@ final class AudioEngine {
         if MixRoute.defersNewTapUntilPlayback(playing: playing, hasTap: hasRoute(key)) {
             remove(key: key)
             return
+        }
+        if stalled[key] != nil, Self.isCall(key), let previous = mixes[key],
+           previous.processes != Set(processObjectIDs) {
+            // The call came back with new audio, so the route that failed says nothing about this one.
+            clearHold(key)
+            routeAttempts[key] = nil
         }
         if stalled[key] != nil {
             // A failed or stalled tap already dropped. Leave the app playing directly until
@@ -211,8 +225,7 @@ final class AudioEngine {
         }
         let output = previous.deviceUID.flatMap { uid in outputs.devices.first { $0.uid == uid }?.id }
             ?? outputs.defaultID
-        let settling = callSettle != nil && Self.isCall(key)
-        if settling {
+        if isSettling(key) {
             // Dropping the tap now would disturb the call as much as building one.
             if previous.processes != processes { callNeedsRebuild = true }
         } else if previous.processes != processes || previous.output != output {
@@ -239,17 +252,23 @@ final class AudioEngine {
     }
 
     private static func isCall(_ key: String) -> Bool {
-        CallAttribution.isCallApp(key) || CallAttribution.isCallService(key)
+        CallAttribution.isCall(key)
+    }
+
+    /// True while a call may be restarting its audio. Its tap must not be built or dropped then.
+    private func isSettling(_ key: String) -> Bool {
+        guard Self.isCall(key) else { return false }
+        if callSettle == nil,
+           ProcessInfo.processInfo.systemUptime - lastDeviceChange < MixRoute.callSettle {
+            waitForCallToSettle()
+        }
+        return callSettle != nil
     }
 
     private func route(key: String, mix: Mix, rebuild: Bool = false) {
         if stalled[key] != nil { return }
         var mix = mix
-        if Self.isCall(key), callSettle == nil,
-           ProcessInfo.processInfo.systemUptime - lastDeviceChange < MixRoute.callSettle {
-            waitForCallToSettle()
-        }
-        if callSettle != nil, Self.isCall(key) {
+        if isSettling(key) {
             // Follow the slider on the route that is up. `settleCalls` moves or builds it.
             let previous = mixes[key]
             mix.deviceName = previous?.deviceName
@@ -307,6 +326,13 @@ final class AudioEngine {
 
     func remove(key: String) {
         idleRemovals.removeValue(forKey: key)?.cancel()
+        if hasRoute(key), isSettling(key) {
+            // Play it at its own level for now. `settleCalls` drops the route.
+            callRemovals.insert(key)
+            setGain(1, key: key)
+            return
+        }
+        callRemovals.remove(key)
         routeAttempts[key] = nil
         lastCallbacks[key] = nil
         lastCopies[key] = nil
@@ -332,6 +358,7 @@ final class AudioEngine {
         callSettle?.cancel()
         callSettle = nil
         callNeedsRebuild = false
+        callRemovals.removeAll()
         lastCallbacks.removeAll()
         lastCopies.removeAll()
         stallTicks.removeAll()
@@ -369,6 +396,11 @@ final class AudioEngine {
         if errors != oldErrors { onChange?() }
     }
 
+    private func inputChanged() {
+        lastDeviceChange = ProcessInfo.processInfo.systemUptime
+        if mixes.keys.contains(where: Self.isCall) { waitForCallToSettle() }
+    }
+
     private func waitForCallToSettle() {
         callSettle?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.settleCalls() }
@@ -382,7 +414,10 @@ final class AudioEngine {
         let rebuild = callNeedsRebuild
         callNeedsRebuild = false
         let oldErrors = errors
-        for (key, mix) in mixes where Self.isCall(key) {
+        let removals = callRemovals
+        callRemovals.removeAll()
+        for key in removals { remove(key: key) }
+        for (key, mix) in mixes where Self.isCall(key) && !callRemovals.contains(key) {
             if stalled[key] != nil, !releaseRecentHold(key) { continue }
             let output = outputs.devices.first { $0.uid == mix.deviceUID }?.id ?? outputs.defaultID
             if mix.unity {
@@ -553,6 +588,11 @@ final class AudioEngine {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak tap] in
             guard let self, let tap, self.taps[key] === tap, !tap.isRunning else {
                 if tap?.isRunning == true { self?.routeAttempts[key] = 0 }
+                return
+            }
+            if self.isSettling(key) {
+                // Its device is changing. `settleCalls` starts it again once that is done.
+                self.callNeedsRebuild = true
                 return
             }
             // AirPods (and Spotify's audio client) sometimes miss the first start.
