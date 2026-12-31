@@ -6,6 +6,9 @@ a minor bump may change how things look or behave.
 
 ## [Unreleased]
 
+### Mixer
+- The Dia browser keeps its volume after the mixer closes. Before, it went back to full volume.
+
 ## [0.2.2] — 2026-12-22
 
 ### Mixer
